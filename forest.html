@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>Retro Forest - Glowing Chaser Edition</title>
+    <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Noto+Sans+JP:wght@300&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Noto Sans JP', sans-serif; }
+        #chromatic-wrap { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 8; overflow: hidden; }
+        .aberration { position: absolute; top: 0; left: 0; width: 100%; height: 100%; mix-blend-mode: screen; opacity: 0.4; }
+        #aberration-red { box-shadow: inset 2px 0 10px rgba(255, 0, 0, 0.2); transform: scale(1.001); }
+        #aberration-blue { box-shadow: inset -2px 0 10px rgba(0, 0, 255, 0.2); transform: scale(0.999); }
+        #vcr-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.1) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.02), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.02)); background-size: 100% 4px, 4px 100%; opacity: 0.5; }
+        #static-noise { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 6; opacity: 0.12; }
+        #vignette { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 7; background: radial-gradient(circle, transparent 50%, rgba(0,0,0,0.8) 150%); transition: background 2s; }
+
+        #main-menu, #ending { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 100; display: flex; align-items: center; background: rgba(0, 0, 0, 0.6); transition: opacity 0.5s; }
+        #menu-content, #ending-content { padding-left: 80px; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; color: #ddd; }
+        #menu-title, #ending-title { font-family: 'Kaushan Script', cursive; font-size: 3.5em; color: #fff; margin-bottom: 30px; }
+        
+        #ending { display: none; background: #000; z-index: 200; opacity: 0; text-align: center; }
+        #ending-title { color: #f00; font-size: 5em; text-shadow: 0 0 20px #f00; width: 100%; padding: 0; }
+
+        .menu-item { font-size: 1.8em; margin: 15px 0; cursor: pointer; opacity: 0.6; transition: 0.3s; }
+        .menu-item:hover { opacity: 1; padding-left: 15px; border-left: 5px solid #ffaa44; color: #ffaa44; }
+
+        #gui { position: absolute; top: 40px; left: 40px; color: #fff; z-index: 10; font-size: 18px; pointer-events: none; display: none; }
+        #score-container { position: absolute; top: 40px; right: 40px; color: #fff; font-size: 20px; z-index: 10; display: none; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 4px; height: 4px; background: rgba(255, 255, 255, 0.8); transform: translate(-50%, -50%); z-index: 10; display: none; }
+        #scope-ring { position: absolute; top: 50%; left: 50%; width: 100vh; height: 100vh; border: 2px solid rgba(255,255,255,0.2); border-radius: 50%; transform: translate(-50%, -50%) scale(2); opacity: 0; pointer-events: none; z-index: 9; transition: 0.2s; box-shadow: 0 0 0 2000px rgba(0,0,0,0.8); }
+    </style>
+</head>
+<body>
+    <div id="vcr-overlay"></div>
+    <div id="chromatic-wrap"><div id="aberration-red" class="aberration"></div><div id="aberration-blue" class="aberration"></div></div>
+    <canvas id="static-noise"></canvas>
+    <div id="vignette"></div>
+    <div id="scope-ring"></div>
+
+    <div id="main-menu">
+        <div id="menu-content">
+            <div id="menu-title">Way of the Hunter</div>
+            <div class="menu-item" id="start-game">ゲームを始める</div>
+            <div class="menu-item">設定</div>
+        </div>
+    </div>
+
+    <div id="ending">
+        <div id="ending-content">
+            <div id="ending-title">THE END</div>
+            <div style="font-size: 1.2em; letter-spacing: 10px; color: #444;">CONNECTION LOST</div>
+        </div>
+    </div>
+
+    <div id="gui">
+        <div><span style="color:red;">●</span> REC <span id="timestamp">00:00:00:00</span></div>
+        <div id="hp-gauge">AMMO [||||||||||]</div>
+    </div>
+    <div id="score-container">DATA: <span id="score-val">00000000</span></div>
+    <div id="crosshair"></div>
+
+    <script type="importmap"> { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/" } } </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playNoise(freq, dur, vol, type = 'lowpass') {
+            const bufferSize = audioCtx.sampleRate * dur;
+            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+            const noise = audioCtx.createBufferSource(); noise.buffer = buffer;
+            const filter = audioCtx.createBiquadFilter(); filter.type = type; filter.frequency.value = freq;
+            const gain = audioCtx.createGain(); gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + dur);
+            noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination);
+            noise.start();
+        }
+        function playGrassStep() { playNoise(400, 0.1, 0.05, 'bandpass'); }
+        function playGearClank() {
+            const osc = audioCtx.createOscillator(); osc.type = 'triangle'; osc.frequency.setValueAtTime(800 + Math.random()*400, audioCtx.currentTime);
+            const gain = audioCtx.createGain(); gain.gain.setValueAtTime(0.03, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
+            osc.connect(gain); gain.connect(audioCtx.destination); osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+        }
+        function playGunshot() { playNoise(100, 0.4, 0.3); playNoise(1000, 0.1, 0.1, 'highpass'); }
+        function playReload() { 
+            setTimeout(() => playGearClank(), 100); setTimeout(() => playGearClank(), 300);
+            const osc = audioCtx.createOscillator(); osc.frequency.setValueAtTime(200, audioCtx.currentTime);
+            const gain = audioCtx.createGain(); gain.gain.setValueAtTime(0.02, audioCtx.currentTime); gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.4);
+            osc.connect(gain); gain.connect(audioCtx.destination); osc.start(); osc.stop(audioCtx.currentTime + 0.4);
+        }
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x020502);
+        let currentFog = 0.05;
+        scene.fog = new THREE.FogExp2(0x020502, currentFog);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+        const ambient = new THREE.AmbientLight(0xffffff, 0.25);
+        scene.add(ambient);
+
+        function createNoiseTex(color, size = 128, isCow = false) {
+            const canvas = document.createElement('canvas'); canvas.width = canvas.height = size;
+            const ctx = canvas.getContext('2d'); ctx.fillStyle = color; ctx.fillRect(0,0,size,size);
+            if(isCow) { ctx.fillStyle = '#111'; for(let i=0; i<8; i++) { ctx.beginPath(); ctx.arc(Math.random()*size, Math.random()*size, size*0.15, 0, Math.PI*2); ctx.fill(); } }
+            const id = ctx.getImageData(0,0,size,size);
+            for(let i=0; i<id.data.length; i+=4) { const n = (Math.random()-0.5)*45; id.data[i]+=n; id.data[i+1]+=n; id.data[i+2]+=n; }
+            ctx.putImageData(id,0,0);
+            const tex = new THREE.CanvasTexture(canvas); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; return tex;
+        }
+
+        const groundTex = createNoiseTex('#1a251a', 256, false); groundTex.repeat.set(60, 60);
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(1000, 1000), new THREE.MeshLambertMaterial({ map: groundTex }));
+        floor.rotation.x = -Math.PI / 2; scene.add(floor);
+
+        const treeColliders = [];
+        for(let i=0; i<300; i++) {
+            const g = new THREE.Group(); const h = 6+Math.random()*5;
+            const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.45, h, 8), new THREE.MeshLambertMaterial({color:0x1a0d0a})); trunk.position.y = h/2; g.add(trunk);
+            const leaf = new THREE.Mesh(new THREE.DodecahedronGeometry(2.5, 0), new THREE.MeshLambertMaterial({color:0x052505})); leaf.position.y = h; g.add(leaf);
+            const tx = Math.random()*400-200, tz = Math.random()*400-200; g.position.set(tx, 0, tz); scene.add(g); treeColliders.push({x:tx, z:tz, r:1.3});
+        }
+
+        const deerTexs = [createNoiseTex('#ffffff', 128, true), createNoiseTex('#5a3a22', 128), createNoiseTex('#888888', 128)];
+        function createDeer() {
+            const group = new THREE.Group();
+            const mat = new THREE.MeshLambertMaterial({ map: deerTexs[Math.floor(Math.random()*deerTexs.length)] });
+            const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.6, 0), mat); body.scale.set(1, 0.8, 1.5); body.position.y = 1.2; group.add(body);
+            const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.2, 0.7, 6), mat); neck.position.set(0, 1.6, 0.6); neck.rotation.x = 0.6; group.add(neck);
+            const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.25, 0), mat); head.position.set(0, 1.9, 0.9); group.add(head);
+            const legs = [];
+            [{x:0.3,z:0.6},{x:-0.3,z:0.6},{x:0.3,z:-0.6},{x:-0.3,z:-0.6}].forEach((off, i) => {
+                const p = new THREE.Group(); p.position.set(off.x, 1.0, off.z);
+                const m = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 1.2, 4), mat); m.position.y = -0.6; p.add(m); group.add(p); legs.push({ pivot: p, index: i });
+            });
+            const createAntler = (s) => {
+                const a = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.05, 0.6, 4), new THREE.MeshLambertMaterial({ color: 0x999999 }));
+                a.position.set(s*0.15, 2.1, 0.9); a.rotation.z = s*0.5; a.rotation.x = 0.8; group.add(a);
+            };
+            createAntler(1); createAntler(-1);
+            group.position.set(Math.random()*250-125, 0, Math.random()*250-125); scene.add(group);
+            return { mesh: group, legs, alive: true, vel: new THREE.Vector3((Math.random()-0.5)*0.15, 0, (Math.random()-0.5)*0.15), animOff: Math.random()*10, death: 0 };
+        }
+        let deerArray = Array.from({length: 15}, () => { const d = createDeer(); d.mesh.userData.deerRoot = true; return d; });
+
+        // --- 追跡者 (発光する人影) ---
+        const chaser = new THREE.Group();
+        const chaserMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+        const cBody = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 1.8, 8), chaserMat); cBody.position.y = 0.9; chaser.add(cBody);
+        const cHead = new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 8), chaserMat); cHead.position.y = 2.0; chaser.add(cHead);
+        const chaserLight = new THREE.PointLight(0xff0000, 0, 15); // 赤い怪しい光
+        chaserLight.position.y = 1.5; chaser.add(chaserLight);
+        chaser.position.set(0, -10, 0); scene.add(chaser);
+
+        const gunContainer = new THREE.Group();
+        const gunBody = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.15, 1.2), new THREE.MeshLambertMaterial({ color: 0x0a0a0a }));
+        gunBody.position.set(0.4, -0.4, -0.6); gunContainer.add(gunBody);
+        camera.add(gunContainer);
+
+        const lanternRoot = new THREE.Group();
+        const ironMat = new THREE.MeshLambertMaterial({ color: 0x1a1a1a });
+        const lBase = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.25, 0.12, 8), ironMat); lBase.position.y = -0.3; lanternRoot.add(lBase);
+        const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.55, 8), new THREE.MeshBasicMaterial({ color: 0xffaa44, transparent: true, opacity: 0.6 })); lanternRoot.add(glass);
+        const lTop = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.25, 0.2, 8), ironMat); lTop.position.y = 0.35; lanternRoot.add(lTop);
+        for(let i=0; i<4; i++){
+            const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.65), ironMat);
+            const ang = (i/4) * Math.PI * 2; bar.position.set(Math.cos(ang)*0.18, 0, Math.sin(ang)*0.18); lanternRoot.add(bar);
+        }
+        const lanternLight = new THREE.PointLight(0xffaa55, 45, 55); lanternRoot.add(lanternLight);
+        lanternRoot.position.set(-0.8, -0.6, -1.2); camera.add(lanternRoot);
+        scene.add(camera);
+
+        let ammo = 10, score = 0, isZoom = false, isGameOver = false, scaryMode = false;
+        let moveF = false, moveB = false, moveL = false, moveR = false, canJump = false;
+        let stepCounter = 0;
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+        const controls = new PointerLockControls(camera, document.body);
+
+        document.getElementById('start-game').addEventListener('click', () => {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            document.getElementById('main-menu').style.opacity = '0';
+            setTimeout(() => { document.getElementById('main-menu').style.display = 'none'; document.getElementById('gui').style.display = 'block'; document.getElementById('score-container').style.display = 'block'; document.getElementById('crosshair').style.display = 'block'; controls.lock(); }, 500);
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if(isGameOver) return;
+            if(e.code === 'KeyW') moveF = true; if(e.code === 'KeyS') moveB = true;
+            if(e.code === 'KeyA') moveL = true; if(e.code === 'KeyD') moveR = true;
+            if(e.code === 'Space' && canJump) { velocity.y += 12; canJump = false; playGearClank(); }
+            if(e.code === 'KeyR' && ammo < 10) { ammo = 10; playReload(); document.getElementById('hp-gauge').innerText = `AMMO [${"|".repeat(ammo)}${" ".repeat(10-ammo)}]`; }
+        });
+        document.addEventListener('keyup', (e) => {
+            if(e.code === 'KeyW') moveF = false; if(e.code === 'KeyS') moveB = false;
+            if(e.code === 'KeyA') moveL = false; if(e.code === 'KeyD') moveR = false;
+        });
+        window.addEventListener('mousedown', (e) => {
+            if (!controls.isLocked || isGameOver) return;
+            if (e.button === 0 && ammo > 0) {
+                ammo--; playGunshot();
+                document.getElementById('hp-gauge').innerText = `AMMO [${"|".repeat(ammo)}${" ".repeat(10-ammo)}]`;
+                const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2(0,0), camera);
+                const hits = ray.intersectObjects(deerArray.filter(d=>d.alive).map(d=>d.mesh), true);
+                if (hits.length > 0) {
+                    let o = hits[0].object; while(o.parent && !o.userData.deerRoot) o = o.parent;
+                    const d = deerArray.find(x => x.mesh === o);
+                    if (d) { 
+                        d.alive = false; score += 100; document.getElementById('score-val').innerText = score.toString().padStart(8,'0'); 
+                        if(score >= 500 && !scaryMode) {
+                            scaryMode = true;
+                            document.getElementById('vignette').style.background = 'radial-gradient(circle, transparent 20%, rgba(0,0,0,0.95) 120%)';
+                        }
+                        setTimeout(() => { scene.remove(d.mesh); const i = deerArray.indexOf(d); deerArray[i] = createDeer(); deerArray[i].mesh.userData.deerRoot = true; }, 5000);
+                    }
+                }
+            }
+            if (e.button === 2) { isZoom = true; document.getElementById('scope-ring').style.opacity = '1'; document.getElementById('scope-ring').style.transform = 'translate(-50%, -50%) scale(1)'; }
+        });
+        window.addEventListener('mouseup', (e) => { if (e.button === 2) { isZoom = false; document.getElementById('scope-ring').style.opacity = '0'; document.getElementById('scope-ring').style.transform = 'translate(-50%, -50%) scale(2)'; } });
+        window.addEventListener('contextmenu', e => e.preventDefault());
+
+        const noiseCanvas = document.getElementById('static-noise');
+        const noiseCtx = noiseCanvas.getContext('2d');
+        function updateNoise() {
+            noiseCanvas.width = window.innerWidth / 3; noiseCanvas.height = window.innerHeight / 3;
+            const id = noiseCtx.createImageData(noiseCanvas.width, noiseCanvas.height);
+            for (let i = 0; i < id.data.length; i += 4) { const v = Math.random() * 255; id.data[i] = id.data[i+1] = id.data[i+2] = v; id.data[i+3] = 255; }
+            noiseCtx.putImageData(id, 0, 0);
+        }
+
+        const clock = new THREE.Clock();
+        function animate() {
+            if (isGameOver) return;
+            requestAnimationFrame(animate);
+            const dt = clock.getDelta(); const t = Date.now() * 0.005;
+            if (Math.random() > 0.5) updateNoise();
+
+            camera.fov += ((isZoom ? 25 : 75) - camera.fov) * 0.2; camera.updateProjectionMatrix();
+
+            if (controls.isLocked) {
+                const prevPos = camera.position.clone();
+                velocity.x -= velocity.x * 10.0 * dt; velocity.z -= velocity.z * 10.0 * dt; velocity.y -= 39.2 * dt;
+                direction.z = Number(moveF) - Number(moveB); direction.x = Number(moveR) - Number(moveL); direction.normalize();
+                if (moveF || moveB) velocity.z -= direction.z * 120.0 * dt;
+                if (moveL || moveR) velocity.x -= direction.x * 120.0 * dt;
+
+                controls.moveRight(-velocity.x * dt); controls.moveForward(-velocity.z * dt);
+                camera.position.y += (velocity.y * dt);
+
+                if (camera.position.y < 2) { 
+                    if (!canJump) playGearClank();
+                    velocity.y = 0; camera.position.y = 2; canJump = true; 
+                }
+                treeColliders.forEach(tc => { if(Math.sqrt((camera.position.x-tc.x)**2 + (camera.position.z-tc.z)**2) < tc.r) { camera.position.x = prevPos.x; camera.position.z = prevPos.z; } });
+
+                const speed = Math.sqrt(velocity.x**2 + velocity.z**2);
+                if (speed > 0.1 && canJump) {
+                    camera.position.y += Math.sin(t * 12) * 0.02;
+                    stepCounter += dt;
+                    if(stepCounter > 0.35) { playGrassStep(); stepCounter = 0; }
+                }
+
+                if (scaryMode) {
+                    ambient.intensity += (0.05 - ambient.intensity) * 0.02;
+                    currentFog += (0.12 - currentFog) * 0.01; scene.fog.density = currentFog;
+                    
+                    // 追跡者の動作と発光
+                    const dir = new THREE.Vector3().subVectors(camera.position, chaser.position).normalize();
+                    chaser.position.y = 0;
+                    chaser.position.add(dir.multiplyScalar(0.08));
+                    chaser.lookAt(camera.position.x, 0, camera.position.z);
+                    chaserLight.intensity = 15 + Math.sin(t*10)*5; // 赤い光が点滅
+
+                    if (camera.position.distanceTo(chaser.position) < 2.5) {
+                        isGameOver = true;
+                        document.getElementById('ending').style.display = 'flex';
+                        setTimeout(() => { document.getElementById('ending').style.opacity = '1'; }, 100);
+                        controls.unlock();
+                    }
+                }
+
+                deerArray.forEach(d => {
+                    if (d.alive) {
+                        d.mesh.position.add(d.vel); d.mesh.lookAt(d.mesh.position.clone().add(d.vel));
+                        d.legs.forEach(l => { const p = (l.index === 0 || l.index === 3) ? 0 : Math.PI; l.pivot.rotation.x = Math.sin(t*2.8+d.animOff+p)*0.45; });
+                        d.mesh.position.y = Math.abs(Math.sin(t*5.5+d.animOff))*0.12;
+                    } else if (d.death < 1.57) { d.death += dt*6; d.mesh.rotation.z = d.death; d.mesh.position.y *= 0.7; }
+                });
+
+                const sway = isZoom ? 0.2 : 1.0;
+                lanternRoot.position.y = -0.6 + Math.sin(t*0.7)*0.04*sway;
+                lanternLight.intensity = (scaryMode ? 20 : 40) + Math.random()*15;
+            }
+            renderer.render(scene, camera);
+        }
+        animate();
+        window.addEventListener('resize', () => { camera.aspect = window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+    </script>
+</body>
+</html>
